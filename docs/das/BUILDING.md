@@ -69,13 +69,13 @@ ls /opt/hyhal   # 确认目录存在，编译与运行时都会用到
 Python 3.11：
 
 ```bash
-docker pull harbor.sourcefind.cn:5443/dcu/admin/base/dev:ubuntu20.04-mpi4.0-gcc9.4-cmake3.19-py3.11-mkl2020.4.304
+docker pull harbor.sourcefind.cn:5443/hcu/admin/base/dev:ubuntu20.04-mpi4.0-gcc9.4-cmake3.19-py3.11-mkl2020.4.304
 ```
 
 Python 3.12：
 
 ```bash
-docker pull harbor.sourcefind.cn:5443/dcu/admin/base/dtk:26.04-ubuntu22.04-mpi5.0-gcc11.4-cmake3.29-py3.12
+docker pull harbor.sourcefind.cn:5443/hcu/admin/base/dtk:26.04-ubuntu22.04-mpi5.0-gcc11.4-cmake3.29-py3.12
 ```
 
 #### RockyLinux
@@ -83,7 +83,7 @@ docker pull harbor.sourcefind.cn:5443/dcu/admin/base/dtk:26.04-ubuntu22.04-mpi5.
 根据实际 Docker 镜像 tag 选择对应版本：
 
 ```bash
-docker pull harbor.sourcefind.cn:5443/dcu/admin/base/dev:rockylinux8.6-mpi5.0-gcc10.3-cmake3.29-py${PYTHON_VERSION}-mkl2020.4.304
+docker pull harbor.sourcefind.cn:5443/hcu/admin/base/dev:rockylinux8.6-mpi5.0-gcc10.3-cmake3.29-py${PYTHON_VERSION}-mkl2020.4.304
 ```
 
 ### 2. 创建并启动容器
