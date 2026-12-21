@@ -71,7 +71,7 @@ def initialize():
   # Count GPUs (stop at 2 since that's all we need to know)
   gpu_count = hardware_utils.num_available_amd_gpus(stop_at=2)
   if gpu_count <= 0:
-    raise ValueError("No AMD GPUs were found, skipping ROCm plugin initialization")
+    raise ValueError("No HCU devices were found, skipping ROCm plugin initialization")
   elif gpu_count > 1:
     shm_size_mb = hardware_utils.get_shm_size_in_mb()
     if shm_size_mb <= _MIN_SHM_SIZE_MB:
