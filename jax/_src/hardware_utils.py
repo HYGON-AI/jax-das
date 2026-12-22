@@ -153,7 +153,7 @@ def num_available_amd_gpus(stop_at: int | None = None) -> int:
         continue
 
   except Exception as e:  # pylint: disable=broad-exception-caught
-    logger.warning("Failed to count AMD GPUs: %s", e)
+    logger.warning("Failed to count HCU devices: %s", e)
     return -1
   return gpu_count
 
