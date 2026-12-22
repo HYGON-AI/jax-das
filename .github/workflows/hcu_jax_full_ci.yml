@@ -1,0 +1,310 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Organization variables consumed below:
+#   RESOURCE_SERVER_URL             server resources url
+#
+# Repositories variables consumed below:
+#   HCU_IMAGE_REGISTRY              registry serving the HCU DTK image, "<registry>"
+#   HCU_DTK_VERSION                 optional, default set to 26.10. Selects the DTK image tag.
+
+name: HCU JAX Full CI
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      checkout_ref:
+        required: true
+        type: string
+      expected_sha:
+        required: true
+        type: string
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DTK_VERSION: ${{ vars.HCU_DTK_VERSION || '26.10' }}
+  RESOURCE_SERVER_URL: ${{ vars.RESOURCE_SERVER_URL }}
+  PYTHON_BIN: ${{ vars.HCU_PYTHON_BIN || 'python3.12' }}
+  RUN_NAME: ci-${{ github.run_id }}
+
+jobs:
+  build:
+    name: Build JAX wheels
+    # Check the caller before allocating a runner, including on job re-runs.
+    if: >-
+      !cancelled() &&
+      github.repository == 'HYGON-AI/jax-das' &&
+      github.event_name == 'workflow_dispatch' &&
+      (
+        (
+          startsWith(inputs.checkout_ref, 'refs/pull/') &&
+          github.workflow_ref == 'HYGON-AI/jax-das/.github/workflows/hcu_ci.yml@refs/heads/main' &&
+          github.actor == 'hygon-jxt-ci-gate[bot]' &&
+          github.run_attempt == '1'
+        ) ||
+        (
+          !startsWith(inputs.checkout_ref, 'refs/pull/') &&
+          (
+            github.workflow_ref == 'HYGON-AI/jax-das/.github/workflows/hcu_ci.yml@refs/heads/main' ||
+            github.workflow_ref == 'HYGON-AI/jax-das/.github/workflows/hcu_ci.yml@refs/heads/dev' ||
+            github.workflow_ref == 'HYGON-AI/jax-das/.github/workflows/hcu_ci.yml@refs/heads/develop' ||
+            startsWith(github.workflow_ref, 'HYGON-AI/jax-das/.github/workflows/hcu_ci.yml@refs/heads/release/')
+          )
+        )
+      )
+    runs-on: hygon-build
+    timeout-minutes: 120
+    container:
+      image: ${{ vars.HCU_IMAGE_REGISTRY }}/hcu/base/dtk:${{ vars.HCU_DTK_VERSION || '26.10' }}-rockylinux8.6-py3.12
+    steps:
+      - name: Check out jax-das
+        id: checkout_jax
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
+          path: jax-das
+          persist-credentials: false
+
+      - name: Verify checked-out commit SHA and attempt
+        id: verify_checkout
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CHECKOUT_REF: ${{ inputs.checkout_ref }}
+        run: |
+          if [[ "${CHECKOUT_REF}" == refs/pull/* && "${GITHUB_RUN_ATTEMPT:-1}" != "1" ]]; then
+            echo "ERROR: Manual job re-run is disabled for PRs; please comment /rerun-hcu." >&2
+            rm -rf jax-das
+            exit 1
+          fi
+          if ! actual="$(git -C jax-das rev-parse HEAD)"; then
+            echo "ERROR: failed to resolve checked-out commit SHA." >&2
+            rm -rf jax-das
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_SHA}" =~ ^[0-9a-f]{40}$ || "${actual}" != "${EXPECTED_SHA}" ]]; then
+            echo "ERROR: checked out ${actual}, expected ${EXPECTED_SHA}" >&2
+            rm -rf jax-das
+            exit 1
+          fi
+
+      - name: Install HCU LLVM
+        working-directory: jax-das
+        run: |
+          wget --timeout=30 --tries=3 -q \
+            "${RESOURCE_SERVER_URL%/}/ai_cc/Nightly/hcu_llvm_installer.sh" \
+            -O /tmp/hcu_llvm_installer.sh
+          chmod +x /tmp/hcu_llvm_installer.sh
+          bash /tmp/hcu_llvm_installer.sh --major 2.0.0
+          rm -f /tmp/hcu_llvm_installer.sh
+
+          if [[ ! -x "/opt/dtk/aillvm/bin/clang" ]]; then
+            echo "ERROR: /opt/dtk/aillvm/bin/clang missing after HCU LLVM install." >&2
+            exit 1
+          fi
+          echo "HCU LLVM 2.0.0 installed successfully."
+
+      - name: Configure pip index
+        env:
+          PIP_INDEX_URL: ${{ vars.HCU_PIP_INDEX_URL || 'https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple' }}
+        run: |
+          printf '[global]\nindex-url = %s\ntrusted-host = %s\ntimeout = 120\n' \
+            "${PIP_INDEX_URL}" "$(awk -F/ '{print $3}' <<<"${PIP_INDEX_URL}")" \
+            > /etc/pip.conf
+
+      - name: Install Python build dependencies
+        run: |
+          "${PYTHON_BIN}" -m pip install "wheel>=0.40" auditwheel patchelf
+
+      - name: Configure Bazel downloads for PyPI packages
+        working-directory: jax-das
+        run: |
+          # Bazel fetches rules_python archives directly, bypassing pip.conf.
+          # Keep the existing GitHub rules and fall back to PyPI on a mirror miss.
+          cat >> bazel_downloader.cfg <<'EOF'
+          rewrite (files\.pythonhosted\.org)/(packages/.*) https://mirrors.tuna.tsinghua.edu.cn/pypi/web/$2
+          rewrite (files\.pythonhosted\.org)/(packages/.*) https://$1/$2
+          EOF
+
+      - name: Build JAX wheels
+        working-directory: jax-das
+        run: |
+          bash scripts/build_jax_dtk.sh
+
+          # build_jax_dtk.sh may leave wheels for multiple jax versions under dist/.
+          # Keep only the latest version per package so pip install does not fail.
+          shopt -s nullglob
+          ws=(dist/*.whl dist/linux/*.whl)
+          shopt -u nullglob
+
+          declare -A top
+          for w in "${ws[@]}"; do
+            b=${w##*/}; p=${b%%-*}; v=$(cut -d- -f2 <<<"$b")
+            [[ -z "${top[$p]:-}" || "$v" == "$(printf '%s\n%s\n' "${top[$p]}" "$v" | sort -V | tail -1)" ]] && top[$p]=$v
+          done
+          for w in "${ws[@]}"; do
+            b=${w##*/}; p=${b%%-*}; v=$(cut -d- -f2 <<<"$b")
+            [[ "$v" != "${top[$p]}" ]] && rm -f "$w"
+          done
+
+          ls -l dist/
+
+      - name: Upload wheels to shared storage
+        run: |
+          d="/ci_public/${GITHUB_REPOSITORY#*/}/runs/${GITHUB_RUN_ID}"
+          mkdir -p "${d}"
+          cp jax-das/dist/*.whl "${d}/"
+          ls -l "${d}/"
+
+      - name: Upload JAX wheels
+        if: ${{ !cancelled() && steps.checkout_jax.outcome == 'success' && steps.verify_checkout.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: jax-hcu-wheels-${{ github.run_id }}
+          path: jax-das/dist/
+          retention-days: 7
+
+  test:
+    name: Test JAX on HCU (full)
+    needs: build
+    if: >-
+      !cancelled() &&
+      needs.build.result == 'success' &&
+      github.repository == 'HYGON-AI/jax-das' &&
+      github.event_name == 'workflow_dispatch' &&
+      (
+        (
+          startsWith(inputs.checkout_ref, 'refs/pull/') &&
+          github.workflow_ref == 'HYGON-AI/jax-das/.github/workflows/hcu_ci.yml@refs/heads/main' &&
+          github.actor == 'hygon-jxt-ci-gate[bot]' &&
+          github.run_attempt == '1'
+        ) ||
+        (
+          !startsWith(inputs.checkout_ref, 'refs/pull/') &&
+          (
+            github.workflow_ref == 'HYGON-AI/jax-das/.github/workflows/hcu_ci.yml@refs/heads/main' ||
+            github.workflow_ref == 'HYGON-AI/jax-das/.github/workflows/hcu_ci.yml@refs/heads/dev' ||
+            github.workflow_ref == 'HYGON-AI/jax-das/.github/workflows/hcu_ci.yml@refs/heads/develop' ||
+            startsWith(github.workflow_ref, 'HYGON-AI/jax-das/.github/workflows/hcu_ci.yml@refs/heads/release/')
+          )
+        )
+      )
+    runs-on: hygon-bw1100-8card
+    timeout-minutes: 600
+    container:
+      image: ${{ vars.HCU_IMAGE_REGISTRY }}/hcu/base/dtk:${{ vars.HCU_DTK_VERSION || '26.10' }}-rockylinux8.6-py3.12
+    env:
+      GPU_IDS: "0,1,2,3,4,5,6,7"
+    steps:
+      - name: Check out jax-das
+        id: checkout_jax
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
+          path: jax-das
+          persist-credentials: false
+
+      - name: Verify checked-out commit SHA and attempt
+        id: verify_checkout
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CHECKOUT_REF: ${{ inputs.checkout_ref }}
+        run: |
+          if [[ "${CHECKOUT_REF}" == refs/pull/* && "${GITHUB_RUN_ATTEMPT:-1}" != "1" ]]; then
+            echo "ERROR: Manual job re-run is disabled for PRs; please comment /rerun-hcu." >&2
+            rm -rf jax-das
+            exit 1
+          fi
+          if ! actual="$(git -C jax-das rev-parse HEAD)"; then
+            echo "ERROR: failed to resolve checked-out commit SHA." >&2
+            rm -rf jax-das
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_SHA}" =~ ^[0-9a-f]{40}$ || "${actual}" != "${EXPECTED_SHA}" ]]; then
+            echo "ERROR: checked out ${actual}, expected ${EXPECTED_SHA}" >&2
+            rm -rf jax-das
+            exit 1
+          fi
+
+      - name: Install HCU LLVM
+        working-directory: jax-das
+        run: |
+          wget --timeout=30 --tries=3 -q \
+            "${RESOURCE_SERVER_URL%/}/ai_cc/Nightly/hcu_llvm_installer.sh" \
+            -O /tmp/hcu_llvm_installer.sh
+          chmod +x /tmp/hcu_llvm_installer.sh
+          bash /tmp/hcu_llvm_installer.sh --major 2.0.0
+          rm -f /tmp/hcu_llvm_installer.sh
+
+      - name: Device info
+        run: |
+          lscpu
+          "${PYTHON_BIN}" -V
+          source /opt/dtk/env.sh
+          "${ROCM_PATH:-/opt/dtk}/bin/rocminfo"
+
+      - name: Configure pip index
+        env:
+          PIP_INDEX_URL: ${{ vars.HCU_PIP_INDEX_URL || 'https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple' }}
+        run: |
+          printf '[global]\nindex-url = %s\ntrusted-host = %s\ntimeout = 120\n' \
+            "${PIP_INDEX_URL}" "$(awk -F/ '{print $3}' <<<"${PIP_INDEX_URL}")" \
+            > /etc/pip.conf
+
+      - name: Download wheels from shared storage
+        run: |
+          d="/ci_public/${GITHUB_REPOSITORY#*/}/runs/${GITHUB_RUN_ID}"
+          mkdir -p jax-das/dist
+          cp "${d}"/*.whl jax-das/dist/
+          ls -l jax-das/dist/
+
+      - name: Install JAX wheels and test dependencies
+        working-directory: jax-das
+        run: |
+          "${PYTHON_BIN}" -m pip install absl-py hypothesis flatbuffers ./dist/jax*.whl
+          "${PYTHON_BIN}" -m pip install --no-cache-dir -r build/test-requirements.txt
+          source /opt/dtk/env.sh
+          "${PYTHON_BIN}" -c 'import jax, jaxlib; print(jax.__version__, jaxlib.__version__)'
+
+      - name: Test JAX
+        timeout-minutes: 540
+        working-directory: jax-das
+        run: |
+          source /opt/dtk/env.sh
+          bash scripts/run_full_dtk_csv_tests_parallel.sh
+
+      - name: Check test results
+        working-directory: jax-das
+        run: |
+          summary="test_logs/${RUN_NAME}/summary.tsv"
+          if [[ ! -f "${summary}" ]]; then
+            echo "::error::Test summary not found: ${summary}"
+            exit 1
+          fi
+          total="$(( $(wc -l < "${summary}") - 1 ))"
+          if (( total <= 0 )); then
+            echo "::error::No test files were executed."
+            exit 1
+          fi
+          failed="$(awk -F'\t' 'NR > 1 && $1 != "PASS"' "${summary}")"
+          if [[ -n "${failed}" ]]; then
+            echo "::error::$(printf '%s\n' "${failed}" | wc -l) test file(s) did not pass:"
+            printf '%s\n' "${failed}"
+            exit 1
+          fi
+          echo "All ${total} test files passed."
+
+      - name: Upload JAX test artifacts
+        if: ${{ !cancelled() && steps.checkout_jax.outcome == 'success' && steps.verify_checkout.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: jax-hcu-test-artifacts-${{ github.run_id }}
+          path: jax-das/test_logs/${{ env.RUN_NAME }}/
+          retention-days: 7
