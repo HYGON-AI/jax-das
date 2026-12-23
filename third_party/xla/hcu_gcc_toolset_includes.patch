@@ -1,0 +1,24 @@
+diff --git a/third_party/gpus/rocm_configure.bzl b/third_party/gpus/rocm_configure.bzl
+--- a/third_party/gpus/rocm_configure.bzl
++++ b/third_party/gpus/rocm_configure.bzl
+@@ -176,5 +176,19 @@ def _rocm_include_path(repository_ctx, rocm_config, bash_bin):
+     rocm_llvm_resource_dir = rocm_llvm_root + "/llvm/lib/clang/17.0.0"
+     inc_dirs.append(rocm_llvm_resource_dir + "/include")
+     inc_dirs.append(rocm_llvm_resource_dir + "/share")
+-
++
++    # DTK's HIP compiler may use a different libstdc++ than the host Clang probe.
++    toolsets = repository_ctx.path("/opt/rh")
++    if _flag_enabled(repository_ctx, "HCU_ENABLED") and toolsets.is_dir:
++        prefix = "gcc-toolset-"
++        for name in sorted([p.basename for p in toolsets.readdir()]):
++            if not name.startswith(prefix):
++                continue
++            version = name[len(prefix):]
++            if not version.isdigit():
++                continue
++            headers = toolsets.get_child("%s/root/usr/include/c++/%s" % (name, version))
++            if headers.is_dir:
++                inc_dirs.append(str(headers))
++
+     return inc_dirs
