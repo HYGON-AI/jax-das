@@ -61,13 +61,16 @@ export XLA_PYTHON_CLIENT_ALLOCATOR="${XLA_PYTHON_CLIENT_ALLOCATOR:-platform}"
 export XLA_PYTHON_CLIENT_PREALLOCATE="${XLA_PYTHON_CLIENT_PREALLOCATE:-false}"
 export XLA_FLAGS="${XLA_FLAGS:---xla_gpu_force_compilation_parallelism=1 --xla_gpu_enable_nccl_comm_splitting=false --xla_gpu_enable_command_buffer=}"
 
-gpu_source="GPU_IDS"
-if [[ -z "${GPU_IDS:-}" && -n "${HIP_VISIBLE_DEVICES:-}" ]]; then
+if [[ -n "${GPU_IDS:-}" ]]; then
+  gpu_source="GPU_IDS"
+elif [[ -n "${HCU_VISIBLE_DEVICES:-}" ]]; then
+  GPU_IDS="${HCU_VISIBLE_DEVICES}"
+  gpu_source="HCU_VISIBLE_DEVICES"
+elif [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then
   GPU_IDS="${HIP_VISIBLE_DEVICES}"
   gpu_source="HIP_VISIBLE_DEVICES"
-fi
-if [[ -z "${GPU_IDS:-}" ]]; then
-  gpu_count="$("${DTK_DIR}/bin/rocminfo" 2>/dev/null | grep -cE '^[[:space:]]*Device Type:[[:space:]]*GPU' || true)"
+else
+  gpu_count="$("${DTK_DIR}/bin/rocminfo" 2>/dev/null | grep -cE '^[[:space:]]*Device Type:[[:space:]]*(HCU|GPU)[[:space:]]*$' || true)"
   if [[ -z "${gpu_count}" || "${gpu_count}" == "0" ]]; then
     log "Cannot detect any HCU with ${DTK_DIR}/bin/rocminfo; set GPU_IDS=0,1,..."
     exit 2

@@ -253,7 +253,7 @@ jobs:
 
           ids="${HCU_VISIBLE_DEVICES:-${HIP_VISIBLE_DEVICES:-}}"
           if [[ -z "$ids" ]]; then
-            count=$(grep -cE '^[[:space:]]*Device Type:[[:space:]]*GPU' <<< "$info" || true)
+            count=$(grep -cE '^[[:space:]]*Device Type:[[:space:]]*(HCU|GPU)[[:space:]]*$' <<< "$info" || true)
             ids=$(seq -s, 0 $((count - 1)))
           fi
           ids="${ids// /}"

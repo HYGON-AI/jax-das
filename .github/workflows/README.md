@@ -11,3 +11,13 @@ See the Github documentation for more information on Github Actions in general.
   'actions/checkout@v4'`, and then run `./ratchet pin workflow.yml` to convert
   to a commit hash. See the Ratchet README for installation and more detailed
   instructions.
+
+## HCU CI
+
+HCU CI supports two test suites:
+
+- Core CI: Runs a subset of JAX tests on four HCU devices.
+- Full CI: Runs the full JAX test suite on eight HCU devices.
+
+When the test suite is set to `auto`, PRs targeting `main` run Full CI,
+while PRs targeting `dev`, `develop`, or `release/*` run Core CI.
