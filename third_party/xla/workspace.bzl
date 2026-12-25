@@ -25,9 +25,8 @@ def repo():
         strip_prefix = "xla-das-{commit}".format(commit = XLA_COMMIT),
         urls = tf_mirror_urls("https://github.com/HYGON-AI/xla-das/archive/{commit}.tar.gz".format(commit = XLA_COMMIT)),
         patch_file = [
-            # Add any patch files here.
-            # "//third_party/xla:temporary.patch
-	    "//third_party/xla:revert_xla_pr.patch",
+            "//third_party/xla:revert_xla_pr.patch",
+            "//third_party/xla:hcu_gcc_toolset_includes.patch",
         ],
     )
 
